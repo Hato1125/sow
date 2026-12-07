@@ -38,6 +38,12 @@ die() {
   exit 1
 }
 
+usage_error() {
+  printf 'sow: %s\n' "$*" >&2
+  printf "Try 'sow help' for more information.\n" >&2
+  exit 2
+}
+
 quote() {
   case $1 in
     '' | *[!A-Za-z0-9_./:@%+=,-]*)
@@ -99,11 +105,11 @@ for_each_pair() {
 
 validate_pair() {
   [ -n "$1" ] && [ -n "$2" ] || die "$DOT_CONF: paths must not be empty"
-  [ -e "$1" ] || die "$DOT_CONF: source not found: $1"
+  [ -e "$1" ] || die "$DOT_CONF: $1: source not found"
 
   case $dsts in
     *"$NL$2$NL"*)
-      die "$DOT_CONF: duplicate destination: $2"
+      die "$DOT_CONF: $2: duplicate destination"
       ;;
   esac
   dsts=$dsts$2$NL
@@ -112,13 +118,13 @@ validate_pair() {
 validate_copy() {
   validate_pair "$1" "$2"
 
-  [ -f "$1" ] || die "$DOT_CONF: copy source must be a regular file: $1"
-  [ ! -d "$2" ] || [ -L "$2" ] || die "$DOT_CONF: copy destination is a directory: $2"
+  [ -f "$1" ] || die "$DOT_CONF: $1: copy source must be a regular file"
+  [ ! -d "$2" ] || [ -L "$2" ] || die "$DOT_CONF: $2: copy destination is a directory"
 }
 
 remove_conflict() {
-  $force || die "destination conflict: $1"
-  [ ! -d "$1" ] || [ -L "$1" ] || die "destination conflict: $1"
+  $force || die "$1: destination conflict"
+  [ ! -d "$1" ] || [ -L "$1" ] || die "$1: destination conflict"
 
   run rm -- "$1"
 }
@@ -200,11 +206,11 @@ install_dots() (
 cmd=${1-}
 [ $# -gt 0 ] && shift
 
-while getopts "nf" opt; do
+while getopts ":nf" opt; do
   case $opt in
     n) dryrun=true ;;
     f) force=true ;;
-    *) exit 1 ;;
+    *) usage_error "unknown option: -$OPTARG" ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -216,7 +222,7 @@ case $cmd in
     for target in "$@"; do
       case $target in
         pkg | dot) ;;
-        *) die "unknown target: $target" ;;
+        *) usage_error "unknown target: $target" ;;
       esac
     done
 
@@ -228,9 +234,5 @@ case $cmd in
     done
     ;;
   help | '') help ;;
-  *)
-    printf '%s\n' "sow: unknown command: $cmd" >&2
-    help >&2
-    exit 1
-    ;;
+  *) usage_error "unknown command: $cmd" ;;
 esac
