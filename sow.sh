@@ -222,8 +222,8 @@ case $cmd in
 
     for target in "$@"; do
       case $target in
-        pkg) install_pkgs ;;
-        dot) install_dots ;;
+        pkg) install_pkgs || exit 1 ;;
+        dot) install_dots || exit 1 ;;
       esac
     done
     ;;
