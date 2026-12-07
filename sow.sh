@@ -1,243 +1,233 @@
-#!/bin/bash
+#!/bin/sh
 
-readonly PKG_CONFIG_PATH='./pkg.conf'
-readonly DOT_CONFIG_PATH='./dot.conf'
+readonly PKG_CONF='./pkg.conf'
+readonly DOT_CONF='./dot.conf'
+readonly NL='
+'
 
-target_pkg=false
-target_dot=false
 dryrun=false
 force=false
 
 help() {
   cat <<'EOF'
-Usage: sow [COMMAND] [OPTION]...
+Usage: sow [COMMAND] [OPTION]... [TARGET]...
 Self-contained dotfile bootstrapper.
 
 Commands
   deploy
-    deployment packages and dotfiles
+    deploy targets; with no TARGET, deploy all
   help
     display this help and exit
 
 Options
-  -p
-    target packages only
-  -d
-    target dotfiles only
   -n
     dry run; print actions without executing them
   -f
     force; replace conflicting files and links instead of failing
+
+Targets
+  pkg
+    packages
+  dot
+    dotfiles
 EOF
 }
 
-install_pkgs() (
-  source "$PKG_CONFIG_PATH"
+die() {
+  printf 'sow: %s\n' "$*" >&2
+  exit 1
+}
 
-  if [[ ! -v install ]]; then
-    printf '%s\n' "${PKG_CONFIG_PATH}: no install command defined" >&2
-    exit 1
-  fi
+quote() {
+  case $1 in
+    '' | *[!A-Za-z0-9_./:@%+=,-]*)
+      printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+      ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
-  if [[ ! -v pkgs ]]; then
-    printf '%s\n' "${PKG_CONFIG_PATH}: no pkgs defined" >&2
-    exit 1
-  fi
+quote_words() (
+  words=
+  for word in "$@"; do
+    words="$words${words:+ }$(quote "$word")"
+  done
+  printf '%s' "$words"
+)
 
-  [[ ${#pkgs[@]} -eq 0 ]] && exit 0
-
+run() {
   if $dryrun; then
-    printf '%q ' "${install[@]}" "${pkgs[@]}"
-    printf '\n'
+    printf '%s\n' "$(quote_words "$@")"
   else
-    exec "${install[@]}" "${pkgs[@]}"
+    "$@" || exit 1
+  fi
+}
+
+install_pkgs() (
+  [ -f "$PKG_CONF" ] || die "$PKG_CONF: not found"
+
+  installer=
+  pkgs=
+
+  installer() {
+    installer=$(quote_words "$@")
+  }
+
+  pkg() {
+    pkgs="$pkgs${pkgs:+ }$(quote_words "$@")"
+  }
+
+  . "$PKG_CONF"
+
+  [ -n "$installer" ] || die "$PKG_CONF: no installer defined"
+  [ -n "$pkgs" ] || die "$PKG_CONF: no packages defined"
+
+  eval "run $installer $pkgs"
+)
+
+for_each_pair() {
+  fn=$1
+  shift
+
+  [ $(($# % 2)) -eq 0 ] || die "$DOT_CONF: paths must be source-destination pairs"
+
+  while [ $# -gt 0 ]; do
+    "$fn" "$1" "$2"
+    shift 2
+  done
+}
+
+validate_pair() {
+  [ -n "$1" ] && [ -n "$2" ] || die "$DOT_CONF: paths must not be empty"
+  [ -e "$1" ] || die "$DOT_CONF: source not found: $1"
+
+  case $dsts in
+    *"$NL$2$NL"*)
+      die "$DOT_CONF: duplicate destination: $2"
+      ;;
+  esac
+  dsts=$dsts$2$NL
+}
+
+validate_copy() {
+  validate_pair "$1" "$2"
+
+  [ -f "$1" ] || die "$DOT_CONF: copy source must be a regular file: $1"
+  [ ! -d "$2" ] || [ -L "$2" ] || die "$DOT_CONF: copy destination is a directory: $2"
+}
+
+remove_conflict() {
+  $force || die "destination conflict: $1"
+  [ ! -d "$1" ] || [ -L "$1" ] || die "destination conflict: $1"
+
+  run rm -- "$1"
+}
+
+# Dry runs keep a link they report as removed, so once a link at dst or
+# above is removed, skip conflict checks rather than follow it.
+link_path() (
+  src=$1
+  dst=$2
+  replaced=${3:-false}
+
+  if ! $replaced && [ -L "$dst" ]; then
+    if real=$(realpath -- "$dst" 2>/dev/null) &&
+      [ "$real" = "$(realpath -- "$src")" ]; then
+      exit 0
+    fi
+    remove_conflict "$dst"
+    replaced=true
+  fi
+
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    if ! $replaced && [ -e "$dst" ] && [ ! -d "$dst" ]; then
+      remove_conflict "$dst"
+    fi
+
+    run mkdir -p -- "$dst"
+
+    for child in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      [ -e "$child" ] || [ -L "$child" ] || continue
+      link_path "$child" "$dst/${child##*/}" "$replaced" || exit 1
+    done
+  else
+    if ! $replaced && [ -e "$dst" ]; then
+      remove_conflict "$dst"
+    fi
+
+    run mkdir -p -- "$(dirname "$dst")"
+    run ln -s -- "$src" "$dst"
   fi
 )
+
+deploy_link() {
+  src=$(realpath -- "$1") || exit 1
+  link_path "$src" "$2" || exit 1
+}
+
+deploy_copy() {
+  src=$(realpath -- "$1") || exit 1
+  dst=$2
+
+  if [ -L "$dst" ]; then
+    run rm -- "$dst"
+  elif [ -e "$dst" ]; then
+    cmp -s -- "$src" "$dst" && return 0
+    remove_conflict "$dst"
+  fi
+
+  run mkdir -p -- "$(dirname "$dst")"
+  run cp -- "$src" "$dst"
+}
 
 install_dots() (
-  source "$DOT_CONFIG_PATH" || exit 1
+  [ -f "$DOT_CONF" ] || die "$DOT_CONF: not found"
 
-  if ! declare -p links &>/dev/null && ! declare -p copies &>/dev/null; then
-    printf '%s\n' "${DOT_CONFIG_PATH}: no links or copies defined" >&2
-    exit 1
-  fi
+  dsts=$NL
 
-  declare -A destinations=()
+  link() { for_each_pair validate_pair "$@"; }
+  copy() { for_each_pair validate_copy "$@"; }
+  . "$DOT_CONF"
 
-  validate_paths() {
-    local name="$1"
-    local -n paths="$name"
-    local src dst resolved_src
+  [ "$dsts" != "$NL" ] ||
+    die "$DOT_CONF: no links or copies defined"
 
-    if [[ $(declare -p "$name") != "declare -a "* ]]; then
-      printf '%s\n' "${DOT_CONFIG_PATH}: $name must be an indexed array" >&2
-      return 1
-    fi
-
-    if (( ${#paths[@]} % 2 != 0 )); then
-      printf '%s\n' \
-        "${DOT_CONFIG_PATH}: $name must contain source-destination pairs" >&2
-      return 1
-    fi
-
-    for ((i = 0; i < ${#paths[@]}; i += 2)); do
-      src="${paths[i]}"
-      dst="${paths[i + 1]}"
-
-      if [[ -z $src || -z $dst ]]; then
-        printf '%s\n' "${DOT_CONFIG_PATH}: paths must not be empty" >&2
-        return 1
-      fi
-
-      if [[ $name == copies ]]; then
-        resolved_src="$(realpath "$src")"
-
-        if [[ ! -f $resolved_src ]]; then
-          printf '%s\n' \
-            "${DOT_CONFIG_PATH}: copy source must be a regular file: $src" >&2
-          return 1
-        fi
-
-        if [[ -d $dst && ! -L $dst ]]; then
-          printf '%s\n' \
-            "${DOT_CONFIG_PATH}: copy destination is a directory: $dst" >&2
-          return 1
-        fi
-      fi
-
-      if [[ ${destinations["$dst"]+registered} ]]; then
-        printf '%s\n' "${DOT_CONFIG_PATH}: duplicate destination: $dst" >&2
-        return 1
-      fi
-
-      destinations["$dst"]="$src"
-    done
-  }
-
-  if declare -p links &>/dev/null; then
-    validate_paths links || exit 1
-  fi
-
-  if declare -p copies &>/dev/null; then
-    validate_paths copies || exit 1
-  fi
-
-  remove_conflict() {
-    local dst="$1"
-
-    if ! $force || [[ -d $dst && ! -L $dst ]]; then
-      printf 'sow: destination conflict: %s\n' "$dst" >&2
-      return 1
-    fi
-
-    if $dryrun; then
-      printf 'rm -- %q\n' "$dst"
-    else
-      rm -- "$dst" || return 1
-    fi
-  }
-
-  # A removed link at dst or above leaves nothing below it to conflict with.
-  # Dry runs keep that link, so the checks would otherwise see through it.
-  link_path() {
-    local src="$1" dst="$2" replaced="${3:-false}" child
-    local resolved_src resolved_dst
-
-    if ! $replaced && [[ -L $dst ]]; then
-      if resolved_src="$(realpath -- "$src")" &&
-        resolved_dst="$(realpath -- "$dst" 2>/dev/null)" &&
-        [[ $resolved_dst == "$resolved_src" ]]; then
-        return 0
-      fi
-      remove_conflict "$dst" || return 1
-      replaced=true
-    fi
-
-    if [[ -d $src && ! -L $src ]]; then
-      if ! $replaced && [[ -e $dst && ! -d $dst ]]; then
-        remove_conflict "$dst" || return 1
-      fi
-
-      if $dryrun; then
-        printf 'mkdir -p -- %q\n' "$dst"
-      else
-        mkdir -p -- "$dst" || return 1
-      fi
-
-      for child in "$src"/*; do
-        link_path "$child" "$dst/${child##*/}" "$replaced" || return 1
-      done
-    else
-      if ! $replaced && [[ -e $dst ]]; then
-        remove_conflict "$dst" || return 1
-      fi
-
-      if $dryrun; then
-        printf 'mkdir -p -- %q\n' "$(dirname "$dst")"
-        printf 'ln -s -- %q %q\n' "$src" "$dst"
-      else
-        mkdir -p -- "$(dirname "$dst")" || return 1
-        ln -s -- "$src" "$dst" || return 1
-      fi
-    fi
-  }
-
-  if declare -p links &>/dev/null; then
-    shopt -s dotglob nullglob
-    for ((i = 0; i < ${#links[@]}; i += 2)); do
-      src="$(realpath -e -- "${links[i]}")" || exit 1
-      dst="${links[i + 1]}"
-      link_path "$src" "$dst" || exit 1
-    done
-  fi
-
-  if declare -p copies &>/dev/null; then
-    for ((i = 0; i < ${#copies[@]}; i += 2)); do
-      src="$(realpath "${copies[i]}")"
-      dst="${copies[i + 1]}"
-
-      if $dryrun; then
-        [[ -L $dst ]] && printf 'rm %q\n' "$dst"
-        printf 'mkdir -p %q\n' "$(dirname "$dst")"
-        printf 'cp -f %q %q\n' "$src" "$dst"
-      else
-        [[ -L $dst ]] && rm "$dst"
-        mkdir -p "$(dirname "$dst")"
-        cp -f "$src" "$dst"
-      fi
-    done
-  fi
+  link() { for_each_pair deploy_link "$@"; }
+  copy() { for_each_pair deploy_copy "$@"; }
+  . "$DOT_CONF"
 )
 
-cmd="$1"
-shift
+cmd=${1-}
+[ $# -gt 0 ] && shift
 
-while getopts "pdnf" opt; do
+while getopts "nf" opt; do
   case $opt in
-    p) target_pkg=true ;;
-    d) target_dot=true ;;
     n) dryrun=true ;;
     f) force=true ;;
     *) exit 1 ;;
   esac
 done
+shift $((OPTIND - 1))
 
-if ! $target_pkg && ! $target_dot; then
-  target_pkg=true
-  target_dot=true
-fi
+[ $# -gt 0 ] || set -- pkg dot
 
-case "$cmd" in
+case $cmd in
   deploy)
-    if $target_pkg; then
-      install_pkgs
-    fi
+    for target in "$@"; do
+      case $target in
+        pkg | dot) ;;
+        *) die "unknown target: $target" ;;
+      esac
+    done
 
-    if $target_dot; then
-      install_dots
-    fi
+    for target in "$@"; do
+      case $target in
+        pkg) install_pkgs ;;
+        dot) install_dots ;;
+      esac
+    done
     ;;
-  help|'') help ;;
+  help | '') help ;;
   *)
     printf '%s\n' "sow: unknown command: $cmd" >&2
     help >&2
