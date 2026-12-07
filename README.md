@@ -1,70 +1,71 @@
 # sow
 
-A zero-dependency, self-contained dotfile bootstrapper written in Bash. Deploy packages and symlink dotfiles with a single command.
+A zero-dependency, self-contained dotfile bootstrapper written in POSIX sh. Deploy packages and symlink dotfiles with a single command.
 
-sow is a single shell script with no external dependencies beyond Bash itself. Add it to your dotfiles repository as a Git submodule and you can bootstrap any machine with just `git clone` and `git submodule update` -- no package manager, no installer, no runtime needed.
+sow is a single shell script with no external dependencies beyond a POSIX shell and its standard utilities. Add it to your dotfiles repository as a Git submodule and you can bootstrap any machine with just `git clone` and `git submodule update` -- no package manager, no installer, no runtime needed.
 
 ## Usage
 
 ```
-sow [COMMAND] [OPTION]...
+sow [COMMAND] [OPTION]... [TARGET]...
 ```
 
 ### Commands
 
 |Command |Description|
 |-|-|
-|`deploy`|Deploy packages and/or dotfiles|
+|`deploy`|Deploy targets|
 |`help`|Display usage information|
 
 ### Options
 
 |Option|Description|
 |-|-|
-|`-p`|Target packages only|
-|`-d`|Target dotfiles only|
 |`-n`|Dry run; print actions without executing them|
 |`-f`|Force; replace conflicting files and links instead of failing|
 
-By default (no `-p` or `-d`), both packages and dotfiles are deployed.
+### Targets
+
+|Target|Description|
+|-|-|
+|`pkg`|Packages|
+|`dot`|Dotfiles|
+
+With no target, both packages and dotfiles are deployed. Options must come before targets.
 
 ## Configuration
 
+Both files are sourced by sow as POSIX sh. Write them in POSIX sh only; shell-specific features such as Bash arrays or `[[ ]]` may not work.
+
 ### pkg.conf
 
-Defines the package manager command and the list of packages to install. This file is sourced as Bash.
+Defines the package manager command and the packages to install.
 
-```bash
-install=(paru -S --needed --noconfirm)
+```sh
+installer paru -S --needed --noconfirm
 
-pkgs=(
-  git
-  neovim
-  zed
-)
+pkg git \
+    neovim \
+    zed
 ```
 
-- `install` -- array containing the install command and its flags.
-- `pkgs` -- array of package names to install.
+- `installer` -- sets the install command and its flags.
+- `pkg` -- adds packages to install. It may be called more than once.
 
 ### dot.conf
 
-Defines indexed arrays of alternating source and destination paths. This file is sourced as Bash.
+Defines source and destination paths.
 
-```bash
-links=(
-  ./test "$HOME/.config/test"
-)
+```sh
+link ./test "$HOME/.config/test"
 
-copies=(
-  ./rules.md "$HOME/.config/example/rules.md"
-)
+copy ./rules.md "$HOME/.config/example/rules.md"
 ```
 
-Each source must be followed by its destination. Sources may appear more than once, but duplicate destinations across both arrays are rejected before deployment.
+`link` and `copy` take one or more source-destination pairs and may be called more than once. Sources may appear more than once, but duplicate destinations are rejected before deployment. Entries are deployed in the order they appear.
 
-- `links` creates symbolic links, creating directories as needed. Matching links are skipped; conflicting files or links stop deployment with an error. Unrelated files and links are left untouched. With `-f`, conflicting files and links are removed and replaced, which is useful after moving the dotfiles repository; a directory in the way of a file is never removed and still fails.
-- `copies` copies regular files with `cp -f`; symbolic links at the destination are replaced.
+- `link` creates symbolic links, creating directories as needed. Matching links are skipped; conflicting files or links stop deployment with an error. Unrelated files and links are left untouched. With `-f`, conflicting files and links are removed and replaced, which is useful after moving the dotfiles repository; a directory in the way of a file is never removed and still fails.
+- `copy` copies regular files, for software that does not follow symbolic links. Identical files are skipped; files with different contents stop deployment with an error, and are replaced with `-f`. Symbolic links at the destination are always replaced.
 
 Dry runs check for conflicts without making changes. If deployment fails, earlier changes are not rolled back.
 
