@@ -35,9 +35,11 @@ With no target, both packages and dotfiles are deployed. Options must come befor
 
 ## Configuration
 
+Both files are sourced by sow as POSIX sh. Write them in POSIX sh only; shell-specific features such as Bash arrays or `[[ ]]` may not work.
+
 ### pkg.conf
 
-Defines the package manager command and the packages to install. This file is sourced as POSIX sh.
+Defines the package manager command and the packages to install.
 
 ```sh
 installer paru -S --needed --noconfirm
@@ -52,7 +54,7 @@ pkg git \
 
 ### dot.conf
 
-Defines source and destination paths. This file is sourced as POSIX sh.
+Defines source and destination paths.
 
 ```sh
 link ./test "$HOME/.config/test"
